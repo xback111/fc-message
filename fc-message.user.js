@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         美团FC-短信模板手动发送（仅本人）
+// @name         美团FC-短信模板手动发送（仅本人+手动）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.0
-// @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送；测试
+// @version      1.7.1
+// @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送；测试更新
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        none
@@ -115,7 +115,7 @@
     const state = { busy: false, lastSig: '' };
 
     /* ---------- 在线更新 ---------- */
-    const SCRIPT_VER = '1.6.9';
+    const SCRIPT_VER = '1.6.10';
     const UPDATE_URLS = [
         'https://raw.githubusercontent.com/xback111/fc-message/refs/heads/main/fc-message.user.js',
         'https://raw.githubusercontent.com/xback111/fc-message/refs/heads/main/fc-message.js'
@@ -163,40 +163,9 @@
     function applyNextMode(mode) {
         CFG.autoNextTask = (mode === 'auto');
         try { localStorage.setItem(NEXT_KEY, mode); } catch (e) { }
-        const updBtn = panel.querySelector('#fcsUpdate');
-        if (updBtn) updBtn.addEventListener('click', async () => {
-            if (updBtn.disabled) return;
-            updBtn.disabled = true;
-            const oldTxt = updBtn.textContent;
-            updBtn.textContent = '检查中';
-            try {
-                const r = await fetchRemoteScript();
-                const m = r.text.match(/@version\s+([\d.]+)/);
-                const remoteVer = m ? m[1] : '';
-                if (!remoteVer) { log('⚠️ 更新源没有版本号，已取消', 'orange'); return; }
-                if (compareVer(remoteVer, SCRIPT_VER) <= 0) {
-                    log('✅ 已是最新版（本地 v' + SCRIPT_VER + '，远端 v' + remoteVer + '）', 'green');
-                    return;
-                }
-                log('🆕 发现新版 v' + remoteVer + '（当前 v' + SCRIPT_VER + '）', 'green');
-                if (/\.user\.js$/i.test(r.url)) {
-                    // .user.js 地址：篡改猴会接管，直接唤起安装页
-                    window.open(r.url, '_blank');
-                    log('👉 已打开安装页，点「安装/更新」即可；装完刷新本页', 'blue');
-                } else {
-                    showUpdateBox(remoteVer, r.text, r.url);
-                }
-            } catch (e) {
-                log('❌ 检查更新失败：' + (e && e.message ? e.message : e), 'red');
-            } finally {
-                updBtn.disabled = false;
-                updBtn.textContent = oldTxt;
-            }
-        });
-
         const seg = document.getElementById('fcsSeg');
         if (seg) {
-            seg.querySelectorAll('button').forEach(b => {
+            seg.querySelectorAll('button[data-next]').forEach(b => {
                 b.classList.toggle('on', b.getAttribute('data-next') === mode);
             });
         }
@@ -535,7 +504,7 @@
     const panel = document.createElement('div');
     panel.id = 'fcSmsPanel';
     panel.innerHTML = `
-<div class="fcsms-hd"><span>短信助手<span class="ver">v1.6.9</span></span><span class="fcsms-seg" id="fcsSeg">
+<div class="fcsms-hd"><span>短信助手<span class="ver">v1.6.10</span></span><span class="fcsms-seg" id="fcsSeg">
   <button type="button" id="fcsUpdate" title="检查并安装最新版">更新</button>
   <button type="button" data-next="manual">手动</button>
   <button type="button" data-next="auto">自动</button>
@@ -807,6 +776,37 @@
             setMode(lb.getAttribute('data-mode'));
         });
         // ========== 模板自定义：设为默认 / 恢复默认 ==========
+        const updBtn = panel.querySelector('#fcsUpdate');
+        if (updBtn) updBtn.addEventListener('click', async () => {
+            if (updBtn.disabled) return;
+            updBtn.disabled = true;
+            const oldTxt = updBtn.textContent;
+            updBtn.textContent = '检查中';
+            try {
+                const r = await fetchRemoteScript();
+                const m = r.text.match(/@version\s+([\d.]+)/);
+                const remoteVer = m ? m[1] : '';
+                if (!remoteVer) { log('⚠️ 更新源没有版本号，已取消', 'orange'); return; }
+                if (compareVer(remoteVer, SCRIPT_VER) <= 0) {
+                    log('✅ 已是最新版（本地 v' + SCRIPT_VER + '，远端 v' + remoteVer + '）', 'green');
+                    return;
+                }
+                log('🆕 发现新版 v' + remoteVer + '（当前 v' + SCRIPT_VER + '）', 'green');
+                if (/\.user\.js$/i.test(r.url)) {
+                    // .user.js 地址：篡改猴会接管，直接唤起安装页
+                    window.open(r.url, '_blank');
+                    log('👉 已打开安装页，点「安装/更新」即可；装完刷新本页', 'blue');
+                } else {
+                    showUpdateBox(remoteVer, r.text, r.url);
+                }
+            } catch (e) {
+                log('❌ 检查更新失败：' + (e && e.message ? e.message : e), 'red');
+            } finally {
+                updBtn.disabled = false;
+                updBtn.textContent = oldTxt;
+            }
+        });
+
         const seg = document.getElementById('fcsSeg');
         if (seg) {
             seg.addEventListener('click', e => {
@@ -814,8 +814,8 @@
                 if (!b) return;
                 applyNextMode(b.getAttribute('data-next'));
             });
-            seg.querySelectorAll('button').forEach(b => {
-                b.classList.toggle('on', (b.getAttribute('data-next') === 'auto') === !!CFG.autoNextTask);
+            seg.querySelectorAll('button[data-next]').forEach(b => {
+                b.classList.toggle('on', b.getAttribute('data-next') === (CFG.autoNextTask ? 'auto' : 'manual'));
             });
         }
 
