@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.3
-// @description  测试
+// @version      1.7.4
+// @description  测试2
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
