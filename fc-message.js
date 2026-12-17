@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         美团FC-短信模板手动发送（仅本人）
+// @name         美团FC-短信模板手动发送（仅本人+手动）
 // @namespace    http://tampermonkey.net/
-// @version      1.6.6
+// @version      1.6.7
 // @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送，发完停在本案件，不再自动点「下一任务」
 // @author       -
 // @match        https://fc-ops.sankuai.com/*
@@ -114,11 +114,78 @@
 
     const state = { busy: false, lastSig: '' };
 
+    /* ---------- 在线更新 ---------- */
+    const SCRIPT_VER = '1.6.7';
+    const UPDATE_URL = 'https://raw.githubusercontent.com/xback111/fc-message/refs/heads/main/fc-message.js';
+    const UPDATE_PROXIES = [
+        'https://gh-proxy.com/',
+        'https://ghfast.top/',
+        ''
+    ];
+
+    function parseVer(v) {
+        return String(v || '0').split('.').map(n => parseInt(n, 10) || 0);
+    }
+    function compareVer(a, b) {
+        const x = parseVer(a), y = parseVer(b);
+        const len = Math.max(x.length, y.length);
+        for (let i = 0; i < len; i++) {
+            const d = (x[i] || 0) - (y[i] || 0);
+            if (d !== 0) return d > 0 ? 1 : -1;
+        }
+        return 0;
+    }
+    async function fetchRemoteScript() {
+        let lastErr = null;
+        for (const prefix of UPDATE_PROXIES) {
+            const url = (prefix ? prefix : '') + UPDATE_URL + '?t=' + Date.now();
+            try {
+                const ctrl = ('AbortController' in window) ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
+                const res = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+                if (timer) clearTimeout(timer);
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const text = await res.text();
+                if (!/@version\s+[\d.]+/.test(text)) throw new Error('内容异常');
+                return { text: text, from: url };
+            } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error('全部线路失败');
+    }
+
     // 案件结束后是否自动点「下一任务」：手动 / 自动
     const NEXT_KEY = 'fc_sms_auto_next';
     function applyNextMode(mode) {
         CFG.autoNextTask = (mode === 'auto');
         try { localStorage.setItem(NEXT_KEY, mode); } catch (e) { }
+        const updBtn = panel.querySelector('#fcsUpdate');
+        if (updBtn) updBtn.addEventListener('click', async () => {
+            if (updBtn.disabled) return;
+            updBtn.disabled = true;
+            const oldTxt = updBtn.textContent;
+            updBtn.textContent = '检查中';
+            try {
+                const r = await fetchRemoteScript();
+                const m = r.text.match(/@version\s+([\d.]+)/);
+                const remoteVer = m ? m[1] : '';
+                if (!remoteVer) { log('⚠️ 更新源没有版本号，已取消', 'orange'); return; }
+                if (compareVer(remoteVer, SCRIPT_VER) <= 0) {
+                    log('✅ 已是最新版（本地 v' + SCRIPT_VER + '，远端 v' + remoteVer + '）', 'green');
+                    return;
+                }
+                log('🆕 发现新版 v' + remoteVer + '（当前 v' + SCRIPT_VER + '），准备安装…', 'green');
+                // 交给篡改猴打开安装页（它会拦下 .js 并弹安装界面）
+                const installUrl = r.from.split('?')[0];
+                window.open(installUrl, '_blank');
+                log('👉 已打开安装页，点「安装/更新」即可；装好后刷新本页。地址：' + installUrl, 'blue');
+            } catch (e) {
+                log('❌ 检查更新失败：' + (e && e.message ? e.message : e), 'red');
+            } finally {
+                updBtn.disabled = false;
+                updBtn.textContent = oldTxt;
+            }
+        });
+
         const seg = document.getElementById('fcsSeg');
         if (seg) {
             seg.querySelectorAll('button').forEach(b => {
@@ -460,7 +527,8 @@
     const panel = document.createElement('div');
     panel.id = 'fcSmsPanel';
     panel.innerHTML = `
-<div class="fcsms-hd"><span>短信助手<span class="ver">v1.6.6</span></span><span class="fcsms-seg" id="fcsSeg">
+<div class="fcsms-hd"><span>短信助手<span class="ver">v1.6.7</span></span><span class="fcsms-seg" id="fcsSeg">
+  <button type="button" id="fcsUpdate" title="检查并安装最新版">更新</button>
   <button type="button" data-next="manual">手动</button>
   <button type="button" data-next="auto">自动</button>
 </span><button class="fcsms-min" title="收起">—</button></div>
