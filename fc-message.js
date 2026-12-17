@@ -1,9 +1,9 @@
 // ==UserScript==
-// @name         美团FC-短信模板手动发送（仅本人+手动）
+// @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
 // @version      1.6.7
-// @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送，发完停在本案件，不再自动点「下一任务」
-// @author       -
+// @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送，可选择手动或自动模式
+// @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        none
 // @run-at       document-idle
