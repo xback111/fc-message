@@ -2,10 +2,10 @@
 // @name         美团FC-短信模板手动发送（仅本人+手动）
 // @namespace    http://tampermonkey.net/
 // @version      1.7.1
-// @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送；测试更新
-// @author       张元庆
+// @description  自动识别姓名/提前结清金额/剩余本金，按模板生成短信；只对「与客户关系=本人」的号码逐条发送，发完停在本案件，不再自动点「下一任务」
+// @author       -
 // @match        https://fc-ops.sankuai.com/*
-// @grant        none
+// @grant        GM_info
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
@@ -115,7 +115,15 @@
     const state = { busy: false, lastSig: '' };
 
     /* ---------- 在线更新 ---------- */
-    const SCRIPT_VER = '1.6.10';
+    // 版本号以脚本文件头部的 @version 为准（开源更新后自动跟随）
+    const SCRIPT_VER = (function () {
+        try {
+            if (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version) {
+                return String(GM_info.script.version);
+            }
+        } catch (e) { }
+        return '1.7.1';
+    })();
     const UPDATE_URLS = [
         'https://raw.githubusercontent.com/xback111/fc-message/refs/heads/main/fc-message.user.js',
         'https://raw.githubusercontent.com/xback111/fc-message/refs/heads/main/fc-message.js'
@@ -504,7 +512,7 @@
     const panel = document.createElement('div');
     panel.id = 'fcSmsPanel';
     panel.innerHTML = `
-<div class="fcsms-hd"><span>短信助手<span class="ver">v1.6.10</span></span><span class="fcsms-seg" id="fcsSeg">
+<div class="fcsms-hd"><span>短信助手<span class="ver"></span></span><span class="fcsms-seg" id="fcsSeg">
   <button type="button" id="fcsUpdate" title="检查并安装最新版">更新</button>
   <button type="button" data-next="manual">手动</button>
   <button type="button" data-next="auto">自动</button>
@@ -533,6 +541,10 @@
   <div class="fcsms-log" id="fcsLog"></div>
 </div>`;
     document.body.appendChild(panel);
+    (function setVerLabel() {
+        const el = panel.querySelector('.fcsms-hd .ver');
+        if (el) el.textContent = 'v' + SCRIPT_VER;
+    })();
 
     const els = {
         name: panel.querySelector('#fcsName'),
