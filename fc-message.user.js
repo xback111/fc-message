@@ -3,7 +3,7 @@
 // @namespace    http://tampermonkey.net/
 // @version      1.7.3
 // @description  测试
-// @author       -
+// @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
 // @run-at       document-idle
