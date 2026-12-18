@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.4
-// @description  测试2
+// @version      1.7.5
+// @description  修复部分案件不发送短信问题
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -213,6 +213,7 @@
         hardStop: false,
         finishedByDone: false,
         sentKeys: new Set(),
+        giveUp: new Set(),
         skippedLogged: new Set(),
         fails: {}
     };
@@ -1453,7 +1454,12 @@
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
                 await sleep(300);
             }
-            BATCH.sentKeys.add(sig + '|' + target.phone);
+            if (!left) {
+                BATCH.sentKeys.add(sig + '|' + target.phone);
+                saveSent();
+            } else {
+                log('⚠️ ' + target.phone + ' 未能确认发送成功，不记为已发送，下次还会重试', 'orange');
+            }
             return !left;
         } finally {
             state.busy = false;
@@ -1519,6 +1525,13 @@
                 return;
             }
         }
+
+        // 每次点「开始发送」自动清空上一次的已发送记录，保证本次会重新发送
+        BATCH.sentKeys.clear();
+        BATCH.giveUp.clear();
+        BATCH.skippedLogged.clear();
+        BATCH.fails = {};
+        try { localStorage.removeItem(SENT_KEY); } catch (e) { }
 
         BATCH.wanted = true;
         BATCH.running = false;
@@ -1636,7 +1649,10 @@
                 }
                 allSelf.push({ row: c.row, phone: c.phone, icon: c.icon });
             });
-            const pending = allSelf.filter(r => !BATCH.sentKeys.has(sig + '|' + r.phone));
+            const pending = allSelf.filter(r => {
+                const k = sig + '|' + r.phone;
+                return !BATCH.sentKeys.has(k) && !BATCH.giveUp.has(k);
+            });
 
             if (BATCH.lastContactSig !== sig) {
                 BATCH.lastContactSig = sig;
@@ -1651,6 +1667,15 @@
             }
 
             if (!pending.length) {
+                // 说清楚为什么没有可发的号码
+                if (!selfAll.length) {
+                    log('🚫 本案件没有「与客户关系=本人」的号码，未发送', 'orange');
+                } else if (!allSelf.length) {
+                    log('🚫 本人号码都是座机或短信按钮置灰，未发送', 'orange');
+                } else {
+                    const already = allSelf.map(r => r.phone).join('、');
+                    log('🚫 本人号码（' + already + '）本轮已发送过，不重复发送', 'orange');
+                }
                 // 本人号码已全部发完（或无本人号码）
                 if (!CFG.autoNextTask) {
                     stopAfterDone('✅ 本案件已处理完毕，批量已停止。请手动点「下一任务」后再点「② 开始发送」');
@@ -1673,8 +1698,8 @@
                     BATCH.fails[key] = (BATCH.fails[key] || 0) + 1;
                     log('⚠️ ' + row.phone + ' 第 ' + BATCH.fails[key] + ' 次发送失败', 'orange');
                     if (BATCH.fails[key] >= 2) {
-                        log('❌ ' + row.phone + ' 连续失败 2 次，跳过该号码继续', 'red');
-                        BATCH.sentKeys.add(key);
+                        log('❌ ' + row.phone + ' 连续失败 2 次，本次跳过该号码继续（不写入已发送记录）', 'red');
+                        BATCH.giveUp.add(key);
                         continue;
                     }
                 } else {
@@ -1740,7 +1765,13 @@
         readPage: readPage,
         selfRows: () => findSelfRows().map(r => ({ phone: r.phone, disabled: isDisabled(r.icon), landline: isLandline(r.phone) })),
         allRows: () => scanContacts().map(r => ({ phone: r.phone, relation: r.relation, disabled: isDisabled(r.icon) })),
-        resetSent: () => { BATCH.sentKeys.clear(); BATCH.fails = {}; log('🧹 已清空已发送记录', 'blue'); }
+        resetSent: () => {
+            BATCH.sentKeys.clear();
+            BATCH.giveUp.clear();
+            BATCH.fails = {};
+            try { localStorage.removeItem(SENT_KEY); } catch (e) { }
+            log('🧹 已清空已发送记录', 'blue');
+        }
     };
     }
 
