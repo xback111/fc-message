@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.5
-// @description  修复部分案件不发送短信问题
+// @version      1.7.7
+// @description  新增以模板框的内容优先发送
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -578,7 +578,8 @@
         if (input) input.checked = true;
         syncModeUI();
         refreshOffer();
-        refreshText();
+        state.textDirty = false;
+        refreshText(true);
         try { localStorage.setItem(MODE_KEY, mode); } catch (e) { }
     }
     (function initMode() {
@@ -623,7 +624,8 @@
         els.offer.value = calcOffer(els.principal.value.trim(), els.overdue.value.trim());
     }
 
-    function refreshText() {
+    function refreshText(force) {
+        if (!force && state.textDirty) return; // 用户手动改过文案，不再覆盖
         const d = readFromPanel();
         if (d.name && d.overdue && d.principal && d.offer) els.text.value = buildSms(d);
     }
@@ -772,17 +774,19 @@
             }
             setCustomTpl(tpl);
             mask.remove();
-            refreshText();
+            state.textDirty = false;
+            refreshText(true);
             log('✅ 已设为默认模板：' + tpl, 'green');
         });
     }
 
     function attachPanelEvents() {
         ['input', 'change'].forEach(evt => {
-            els.name.addEventListener(evt, refreshText);
-            els.overdue.addEventListener(evt, () => { refreshOffer(); refreshText(); });
-            els.principal.addEventListener(evt, () => { refreshOffer(); refreshText(); });
+            els.name.addEventListener(evt, () => { state.textDirty = false; refreshText(true); });
+            els.overdue.addEventListener(evt, () => { refreshOffer(); state.textDirty = false; refreshText(true); });
+            els.principal.addEventListener(evt, () => { refreshOffer(); state.textDirty = false; refreshText(true); });
         });
+        els.text.addEventListener('input', () => { state.textDirty = true; });
         els.modes.addEventListener('click', e => {
             const lb = e.target.closest('label[data-mode]');
             if (!lb) return;
@@ -835,7 +839,8 @@
         panel.querySelector('#fcsSetDefault').addEventListener('click', openTplEditor);
         panel.querySelector('#fcsResetDefault').addEventListener('click', () => {
             setCustomTpl('');
-            refreshText();
+            state.textDirty = false;
+            refreshText(true);
             log('♻️ 已恢复脚本自带的默认短信模板', 'green');
         });
 
@@ -871,6 +876,7 @@
     function doRead(manual) {
         const d = readPage();
         const ok = !!(d.name && d.overdue && d.principal);
+        if (manual) state.textDirty = false;
         if (manual) log('🔍 识别：' + (d.name || '未识别') + ' / ' + (d.overdue || '未识别') + ' / ' + (d.principal || '未识别'), ok ? 'green' : 'orange');
         fillPanel(d);
         if (!ok && manual) log('⚠️ 有字段未识别到，可手动填写或展开案件详情后再试', 'orange');
@@ -1385,6 +1391,10 @@
         }
         const content = (els.text.value || '').trim();
         if (!content) { log('❌ 短信内容为空', 'red'); return false; }
+        if (state.textDirty && !state.dirtyTipShown) {
+            state.dirtyTipShown = true;
+            log('✍️ 检测到文案被手动修改，本次按文案框里的内容发送', 'blue');
+        }
         if (isDisabled(target.icon)) {
             log('⚠️ ' + target.phone + ' 短信按钮不可用（置灰），跳过', 'orange');
             return false;
