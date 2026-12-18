@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         美团FC-短信模板手动发送（仅本人）
+// @name         美团FC-短信模板发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.8
-// @description  新增：优先发送模版框的短信内容（修改模版框的内容后可直接发送，无需复制文案手动发送）；修复：点击“停止”后脚本不会立马暂停的问题；
+// @version      1.7.9
+// @description  编辑模板框新增：拖动某个蓝色字段到特定区域可进行删除，再次点击可恢复至模板框（位置：设为默认）
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -502,6 +502,11 @@
 #fcTplEditor{min-height:96px;max-height:280px;overflow:auto;background:#171b24;border:1px solid #333a48;border-radius:8px;padding:10px 12px;color:#e8edf6;line-height:2;outline:none;white-space:pre-wrap}
 #fcTplEditor .fcsTok{display:inline-block;padding:1px 8px;margin:0 2px;border-radius:4px;background:#2f4a7a;border:1px solid #3b6ef6;color:#cfe0ff;cursor:grab;user-select:none}
 #fcTplEditor .fcsTok.dragging{opacity:.4}
+#fcTplPool{min-height:44px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;padding:8px 10px;background:#141821;border:1px dashed #4a5568;border-radius:8px;transition:border-color .15s,background .15s}
+#fcTplPool.hot{border-color:#3b6ef6;background:#1a2333}
+#fcTplPool .fcTplPoolHint{color:#6b7688;font-size:12px}
+#fcTplPool .fcsTok{display:inline-block;padding:1px 8px;border-radius:4px;background:#2f4a7a;border:1px solid #3b6ef6;color:#cfe0ff;cursor:pointer;user-select:none}
+#fcTplPool .fcsTok:hover{background:#3b6ef6;color:#fff}
 #fcTplBox .fcsms-tplbtns{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 #fcTplBox button{min-width:88px;height:32px;border-radius:6px;cursor:pointer;font:inherit;border:1px solid #3a4152;background:#28303f;color:#c9d3e3}
 #fcTplBox button.primary{background:#3b6ef6;border-color:#3b6ef6;color:#fff}
@@ -721,6 +726,8 @@
         return out.replace(/\u00a0/g, ' ');
     }
 
+    let dragTokGlobal = null;
+
     function openTplEditor() {
         if (document.getElementById('fcTplMask')) return;
         const mask = document.createElement('div');
@@ -728,7 +735,8 @@
         mask.innerHTML = '' +
             '<div id="fcTplBox">' +
             '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板</div>' +
-            '<div class="fcsms-tip">四个蓝色字段块可以按住拖动，换到任意位置；其它文字可直接点击修改、增删。保存后所有案件都按这个模板生成文案。</div>' +
+            '<div class="fcsms-tip">四个蓝色字段块可以按住拖动，换到任意位置；拖到下面的虚线框里即从模板中删除；其它文字可直接点击修改、增删。保存后所有案件都按这个模板生成文案。</div>' +
+            '<div id="fcTplPool" title="把字段拖到这里可删除；点击框里的字段可放回模板"><span class="fcTplPoolHint">已移除的字段会放在这里（点击可放回模板）</span></div>' +
             '<div id="fcTplEditor" contenteditable="true" spellcheck="false"></div>' +
             '<div class="fcsms-tplbtns">' +
             '<button id="fcTplCancel">取消</button>' +
@@ -737,20 +745,68 @@
         document.body.appendChild(mask);
 
         const editor = mask.querySelector('#fcTplEditor');
+        const pool = mask.querySelector('#fcTplPool');
         const initTpl = getCustomTpl() || (currentMode() === 'f80' ? DEFAULT_TPL_F80 : DEFAULT_TPL);
         tplToEditor(editor, initTpl);
 
+        // 移除池：显示已从模板删除的字段，点击放回模板
+        const poolChip = (k, idx) => {
+            const chip = makeTok(k);
+            chip.classList.add('fcTokPool');
+            chip.setAttribute('data-idx', String(idx));
+            if (pool.querySelector('.fcTplPoolHint')) pool.querySelector('.fcTplPoolHint').remove();
+            pool.appendChild(chip);
+        };
+        const syncPoolHint = () => {
+            if (!pool.querySelector('.fcsTok')) {
+                pool.innerHTML = '<span class="fcTplPoolHint">已移除的字段会放在这里（点击可放回模板）</span>';
+            }
+        };
+        const moveToPool = tok => {
+            const nodes = Array.from(editor.childNodes);
+            const idx = nodes.indexOf(tok);
+            const k = tok.getAttribute('data-k');
+            if (tok.parentNode) tok.parentNode.removeChild(tok);
+            poolChip(k, idx);
+        };
+        pool.addEventListener('dragover', e => { if (dragTokGlobal) { e.preventDefault(); pool.classList.add('hot'); } });
+        pool.addEventListener('dragleave', () => pool.classList.remove('hot'));
+        pool.addEventListener('drop', e => {
+            if (!dragTokGlobal) return;
+            e.preventDefault();
+            pool.classList.remove('hot');
+            moveToPool(dragTokGlobal);
+            dragTokGlobal.classList.remove('dragging');
+            dragTokGlobal = null;
+        });
+        pool.addEventListener('click', e => {
+            const chip = e.target.closest ? e.target.closest('.fcsTok') : null;
+            if (!chip) return;
+            const k = chip.getAttribute('data-k');
+            const idx = parseInt(chip.getAttribute('data-idx') || '9999', 10);
+            chip.remove();
+            const tok = makeTok(k);
+            const kids = Array.from(editor.childNodes);
+            const at = isFinite(idx) ? Math.min(Math.max(idx, 0), kids.length) : kids.length;
+            if (at >= kids.length) editor.appendChild(tok);
+            else editor.insertBefore(tok, kids[at]);
+            syncPoolHint();
+        });
+
         let dragTok = null;
+        dragTokGlobal = null;
         editor.addEventListener('dragstart', e => {
             const t = e.target.closest ? e.target.closest('.fcsTok') : null;
             if (!t) return;
             dragTok = t;
+            dragTokGlobal = t;
             t.classList.add('dragging');
             try { e.dataTransfer.setData('text/plain', ''); e.dataTransfer.effectAllowed = 'move'; } catch (err) { }
         });
         editor.addEventListener('dragend', () => {
             if (dragTok) dragTok.classList.remove('dragging');
             dragTok = null;
+            dragTokGlobal = null;
         });
         editor.addEventListener('dragover', e => { if (dragTok) { e.preventDefault(); } });
         editor.addEventListener('drop', e => {
@@ -770,6 +826,8 @@
             }
             dragTok.classList.remove('dragging');
             dragTok = null;
+            dragTokGlobal = null;
+            syncPoolHint();
         });
 
         mask.querySelector('#fcTplCancel').addEventListener('click', () => mask.remove());
@@ -777,10 +835,6 @@
         mask.querySelector('#fcTplSave').addEventListener('click', () => {
             const tpl = editorToTpl(editor);
             if (!tpl.trim()) { log('⚠️ 模板为空，未保存', 'orange'); return; }
-            if (!/\{(姓名|逾期金额|剩余本金|申请金额)\}/.test(tpl)) {
-                log('⚠️ 模板里没有任何字段占位（姓名/逾期金额/剩余本金/申请金额），未保存', 'orange');
-                return;
-            }
             setCustomTpl(tpl);
             mask.remove();
             state.textDirty = false;
