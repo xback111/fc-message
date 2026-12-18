@@ -2,7 +2,7 @@
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
 // @version      1.7.7
-// @description  新增以模板框的内容优先发送
+// @description  新增：优先发送模版框的内容
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
