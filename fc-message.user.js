@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         美团FC-短信模板发送（仅本人）
+// @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
 // @version      1.7.9
-// @description  编辑模板框新增：拖动某个蓝色字段到特定区域可进行删除，再次点击可恢复至模板框（位置：设为默认）
+// @description  编辑模板框新增：拖动某个蓝色字段到特定区域可进行删除，再次点击可恢复至模板框（位置：编辑默认）
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -539,7 +539,7 @@
   <div class="fcsms-row"><label>申请金额</label><input id="fcsOffer" placeholder="8700" readonly></div>
   <textarea id="fcsText" spellcheck="false"></textarea>
   <div class="fcsms-tplbar">
-    <button id="fcsSetDefault">设为默认</button>
+    <button id="fcsSetDefault">编辑默认</button>
     <button id="fcsResetDefault">恢复默认</button>
   </div>
   <div class="fcsms-modes" id="fcsModes">
