@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.7
-// @description  新增：优先发送模版框的内容
+// @version      1.7.8
+// @description  新增：优先发送模版框的短信内容（修改模版框的内容后可直接发送，无需复制文案手动发送）；修复：点击“停止”后脚本不会立马暂停的问题；
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -222,6 +222,15 @@
      * 基础工具
      * ========================================================= */
     const sleep = ms => new Promise(r => setTimeout(r, ms));
+    // 可被「■ 停止」立即打断的等待（只用于等待类，不用于点击时序）
+    const stopSleep = ms => new Promise(r => {
+        const step = 100;
+        let left = ms;
+        const t = setInterval(() => {
+            left -= step;
+            if (BATCH.stop || left <= 0) { clearInterval(t); r(); }
+        }, Math.min(step, ms));
+    });
 
     function docOf(el) { return (el && el.ownerDocument) || document; }
     function winOf(el) { const d = docOf(el); return (d && d.defaultView) || window; }
@@ -1389,6 +1398,7 @@
             log('❌ 面板信息不完整，停止', 'red');
             return false;
         }
+        if (BATCH.stop) return false;
         const content = (els.text.value || '').trim();
         if (!content) { log('❌ 短信内容为空', 'red'); return false; }
         if (state.textDirty && !state.dirtyTipShown) {
@@ -1449,6 +1459,11 @@
                 await fillChatInput(input, content);
             }
 
+            if (BATCH.stop) {
+                log('⏹ 已停止发送（' + target.phone + ' 未发出）', 'orange');
+                closeChatDialog(input);
+                return false;
+            }
             const sendBtn = findSendButton(input);
             if (!sendBtn) { log('⚠️ ' + target.phone + ' 未找到发送按钮，跳过', 'orange'); return false; }
 
@@ -1488,7 +1503,7 @@
         const start = Date.now();
         while (Date.now() - start < CFG.nextTaskTimeout) {
             if (BATCH.stop) return false;
-            await sleep(500);
+            await stopSleep(250);
             const cur = caseSig();
             if (cur && cur !== oldSig) return true;
             if (contactFingerprint() !== before) return true;   // 联系人表换了，说明已切到新案件
@@ -1521,7 +1536,8 @@
             BATCH.userStopped = true;
             if (autoContinueTimer) { clearTimeout(autoContinueTimer); autoContinueTimer = null; }
             setRunFlag(false);
-            log('⏹ 正在停止：当前号码处理完即停', 'orange');
+            setBatchUI(false);
+            log('⏹ 已停止', 'orange');
             return;
         }
         if (state.busy) return;
@@ -1571,7 +1587,7 @@
             BATCH.running = false;
             if (!BATCH.wanted) break;
             log('↻ 批次中断，2 秒后自动继续', 'blue');
-            await sleep(2000);
+            await stopSleep(2000);
         }
         BATCH.wanted = false;
         BATCH.stop = true;
@@ -1606,7 +1622,7 @@
                     idleStart = Date.now();
                 }
                 log('⌛ 等待案件详情加载…');
-                await sleep(1500);
+                await stopSleep(1500);
                 continue;
             }
             idleStart = 0;
@@ -1616,7 +1632,7 @@
                 BATCH.caseSig = sig;
                 fillPanel(d);
                 log('📄 案件：' + d.name + '｜逾期 ' + d.overdue + '｜本金 ' + d.principal + ' → 报价 ' + calcOffer(d.principal, d.overdue), 'green');
-                await sleep(600); // 等联系人表格渲染
+                await stopSleep(600); // 等联系人表格渲染
             }
 
             // 每次重新扫描，避免页面重渲染后旧节点失效
@@ -1624,7 +1640,7 @@
             if (!contacts.length) {
                 // 首轮未识别：只做一次 0.8 秒的极短复查，仍未识别则直接跳过该案件
                 log('⚠️ 未识别到联系人行，稍等复查（' + emptyDiag() + '）', 'orange');
-                await sleep(800);
+                await stopSleep(800);
                 contacts = scanContacts();
                 if (!contacts.length) {
                     if (!CFG.autoNextTask) {
@@ -1635,8 +1651,8 @@
                     log('📭 本案件无可用联系人，直接跳过（' + emptyDiag() + '）', 'orange');
                     const okSkip = await goNextTask(sig);
                     switchFail = okSkip ? 0 : switchFail + 1;
-                    if (!okSkip) { log('⚠️ 未切换案件，3 秒后重试（第 ' + switchFail + ' 次）', 'orange'); await sleep(3000); }
-                    await sleep(800);
+                    if (!okSkip) { log('⚠️ 未切换案件，3 秒后重试（第 ' + switchFail + ' 次）', 'orange'); await stopSleep(3000); }
+                    await stopSleep(800);
                     continue;
                 }
                 log('✅ 联系人已出现（' + contacts.length + ' 行），继续', 'green');
@@ -1693,8 +1709,8 @@
                 }
                 const ok = await goNextTask(sig);
                 switchFail = ok ? 0 : switchFail + 1;
-                if (!ok) { log('⚠️ 未切换案件，3 秒后重试（第 ' + switchFail + ' 次）', 'orange'); await sleep(3000); }
-                await sleep(800);
+                if (!ok) { log('⚠️ 未切换案件，3 秒后重试（第 ' + switchFail + ' 次）', 'orange'); await stopSleep(3000); }
+                await stopSleep(800);
                 continue;
             }
 
@@ -1704,6 +1720,7 @@
                 const key = sig + '|' + row.phone;
                 if (BATCH.sentKeys.has(key)) continue;
                 const ok = await sendOne(fresh, sig);
+                if (BATCH.stop) break;
                 if (!ok) {
                     BATCH.fails[key] = (BATCH.fails[key] || 0) + 1;
                     log('⚠️ ' + row.phone + ' 第 ' + BATCH.fails[key] + ' 次发送失败', 'orange');
@@ -1721,7 +1738,7 @@
                 const hasMore = pending.some(r2 => r2 !== row && !BATCH.sentKeys.has(sig + '|' + r2.phone));
                 if (hasMore) {
                     log('⏳ 还有本人号码，等待 ' + (CFG.selfGap / 1000) + ' 秒后继续', 'blue');
-                    await sleep(CFG.selfGap);
+                    await stopSleep(CFG.selfGap);
                 } else {
                     await sleep(500);
                 }
