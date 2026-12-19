@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.7.9
-// @description  编辑模板框新增：拖动某个蓝色字段到特定区域可进行删除，再次点击可恢复至模板框（位置：编辑默认）
+// @version      1.8.0
+// @description  编辑模板现在按模式分开存了，三种模式各一份，互不影响
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -445,22 +445,37 @@
 
     /* ---------- 短信模板（可自定义 / 可恢复默认） ---------- */
     const TPL_KEY = 'fc_sms_tpl';
+    const TPL_PREFIX = 'fc_sms_tpl_';
+    const MODE_NAME = { p80: '本金八折', p: '本金', f80: '全额八折' };
     const TOKEN_RE = /\{(姓名|逾期金额|剩余本金|申请金额)\}/g;
     const DEFAULT_TPL = '{姓名}你好，美团借钱全额{逾期金额}，本金{剩余本金}，现可申请至{申请金额}结清，有意愿回复本机号码来电沟通';
     const DEFAULT_TPL_F80 = '{姓名}你好，美团借钱全额{逾期金额}，现可申请至{申请金额}结清，有意愿回复本机号码来电沟通';
 
-    function getCustomTpl() {
-        try { return localStorage.getItem(TPL_KEY) || ''; } catch (e) { return ''; }
+    function tplKeyOf(mode) { return TPL_PREFIX + (mode || currentMode()); }
+
+    // 旧版本只有一个全局模板：首次加载迁移到三个模式各一份，之后各模式独立
+    (function migrateTpl() {
+        let old = '';
+        try { old = localStorage.getItem(TPL_KEY) || ''; } catch (e) { return; }
+        if (!old) return;
+        ['p80', 'p', 'f80'].forEach(m => {
+            try { if (!localStorage.getItem(TPL_PREFIX + m)) localStorage.setItem(TPL_PREFIX + m, old); } catch (e) { }
+        });
+    })();
+
+    function getCustomTpl(mode) {
+        try { return localStorage.getItem(tplKeyOf(mode)) || ''; } catch (e) { return ''; }
     }
-    function setCustomTpl(v) {
+    function setCustomTpl(v, mode) {
+        const k = tplKeyOf(mode);
         try {
-            if (v) localStorage.setItem(TPL_KEY, v);
-            else localStorage.removeItem(TPL_KEY);
+            if (v) localStorage.setItem(k, v);
+            else localStorage.removeItem(k);
         } catch (e) { }
     }
 
     function buildSms(d) {
-        const custom = getCustomTpl();
+        const custom = getCustomTpl(currentMode());
         const tpl = custom || (currentMode() === 'f80' ? DEFAULT_TPL_F80 : DEFAULT_TPL);
         const map = {
             '姓名': d.name || '',
@@ -734,7 +749,7 @@
         mask.id = 'fcTplMask';
         mask.innerHTML = '' +
             '<div id="fcTplBox">' +
-            '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板</div>' +
+            '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板 · ' + (MODE_NAME[currentMode()] || currentMode()) + '模式</div>' +
             '<div class="fcsms-tip">四个蓝色字段块可以按住拖动，换到任意位置；拖到下面的虚线框里即从模板中删除；其它文字可直接点击修改、增删。保存后所有案件都按这个模板生成文案。</div>' +
             '<div id="fcTplPool" title="把字段拖到这里可删除；点击框里的字段可放回模板"><span class="fcTplPoolHint">已移除的字段会放在这里（点击可放回模板）</span></div>' +
             '<div id="fcTplEditor" contenteditable="true" spellcheck="false"></div>' +
@@ -746,7 +761,7 @@
 
         const editor = mask.querySelector('#fcTplEditor');
         const pool = mask.querySelector('#fcTplPool');
-        const initTpl = getCustomTpl() || (currentMode() === 'f80' ? DEFAULT_TPL_F80 : DEFAULT_TPL);
+        const initTpl = getCustomTpl(currentMode()) || (currentMode() === 'f80' ? DEFAULT_TPL_F80 : DEFAULT_TPL);
         tplToEditor(editor, initTpl);
 
         // 移除池：显示已从模板删除的字段，点击放回模板
@@ -835,11 +850,11 @@
         mask.querySelector('#fcTplSave').addEventListener('click', () => {
             const tpl = editorToTpl(editor);
             if (!tpl.trim()) { log('⚠️ 模板为空，未保存', 'orange'); return; }
-            setCustomTpl(tpl);
+            setCustomTpl(tpl, currentMode());
             mask.remove();
             state.textDirty = false;
             refreshText(true);
-            log('✅ 已设为默认模板：' + tpl, 'green');
+            log('✅ 已设为「' + (MODE_NAME[currentMode()] || currentMode()) + '」模式的默认模板：' + tpl, 'green');
         });
     }
 
@@ -901,10 +916,10 @@
 
         panel.querySelector('#fcsSetDefault').addEventListener('click', openTplEditor);
         panel.querySelector('#fcsResetDefault').addEventListener('click', () => {
-            setCustomTpl('');
+            setCustomTpl('', currentMode());
             state.textDirty = false;
             refreshText(true);
-            log('♻️ 已恢复脚本自带的默认短信模板', 'green');
+            log('♻️ 已恢复「' + (MODE_NAME[currentMode()] || currentMode()) + '」模式的默认短信模板', 'green');
         });
 
         els.read.addEventListener('click', () => doRead(true));
