@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.8.0
-// @description  编辑模板现在按模式分开存了，三种模式各一份，互不影响
+// @version      1.8.4
+// @description  修复bug
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -112,7 +112,7 @@
         maxIdleWait: 60000
     };
 
-    const state = { busy: false, lastSig: '' };
+    const state = { busy: false, lastSig: '', textDirty: false, textDirtySig: '', dirtyTipShown: false, confirmCancel: null };
 
     /* ---------- 在线更新 ---------- */
     // 版本号以脚本文件头部的 @version 为准（开源更新后自动跟随）
@@ -180,8 +180,8 @@
         log(mode === 'auto' ? '🔁 已切换为自动：本案件发完自动点「下一任务」循环' : '✋ 已切换为手动：本案件发完即停，需手动点「下一任务」', 'blue');
     }
     (function initNextMode() {
-        let saved = 'auto';
-        try { saved = localStorage.getItem(NEXT_KEY) || 'auto'; } catch (e) { }
+        let saved = 'manual';
+        try { saved = localStorage.getItem(NEXT_KEY) || 'manual'; } catch (e) { }
         CFG.autoNextTask = (saved === 'auto');
     })();
     let autoContinueTimer = null;
@@ -463,6 +463,21 @@
         });
     })();
 
+    function removedKeyOf(mode) { return 'fc_sms_removed_' + (mode || currentMode()); }
+    function getRemoved(mode) {
+        try {
+            const v = JSON.parse(localStorage.getItem(removedKeyOf(mode)) || '[]');
+            return Array.isArray(v) ? v.filter(k => ['姓名', '逾期金额', '剩余本金', '申请金额'].indexOf(k) !== -1) : [];
+        } catch (e) { return []; }
+    }
+    function setRemoved(arr, mode) {
+        try {
+            const list = (arr || []).filter(k => ['姓名', '逾期金额', '剩余本金', '申请金额'].indexOf(k) !== -1);
+            if (list.length) localStorage.setItem(removedKeyOf(mode), JSON.stringify(list));
+            else localStorage.removeItem(removedKeyOf(mode));
+        } catch (e) { }
+    }
+
     function getCustomTpl(mode) {
         try { return localStorage.getItem(tplKeyOf(mode)) || ''; } catch (e) { return ''; }
     }
@@ -608,6 +623,8 @@
         syncModeUI();
         refreshOffer();
         state.textDirty = false;
+        state.textDirtySig = '';
+        state.dirtyTipShown = false;
         refreshText(true);
         try { localStorage.setItem(MODE_KEY, mode); } catch (e) { }
     }
@@ -784,6 +801,11 @@
             if (tok.parentNode) tok.parentNode.removeChild(tok);
             poolChip(k, idx);
         };
+        // 上次保存时被移除的字段，重新打开时回到移除区
+        getRemoved(currentMode()).forEach(k => {
+            if (!Array.from(editor.querySelectorAll('.fcsTok')).some(t => t.getAttribute('data-k') === k)) poolChip(k, 9999);
+        });
+
         pool.addEventListener('dragover', e => { if (dragTokGlobal) { e.preventDefault(); pool.classList.add('hot'); } });
         pool.addEventListener('dragleave', () => pool.classList.remove('hot'));
         pool.addEventListener('drop', e => {
@@ -850,9 +872,12 @@
         mask.querySelector('#fcTplSave').addEventListener('click', () => {
             const tpl = editorToTpl(editor);
             if (!tpl.trim()) { log('⚠️ 模板为空，未保存', 'orange'); return; }
+            const removedNow = Array.from(pool.querySelectorAll('.fcsTok')).map(c => c.getAttribute('data-k')).filter(Boolean);
             setCustomTpl(tpl, currentMode());
+            setRemoved(removedNow, currentMode());
             mask.remove();
             state.textDirty = false;
+            state.textDirtySig = '';
             refreshText(true);
             log('✅ 已设为「' + (MODE_NAME[currentMode()] || currentMode()) + '」模式的默认模板：' + tpl, 'green');
         });
@@ -860,11 +885,15 @@
 
     function attachPanelEvents() {
         ['input', 'change'].forEach(evt => {
-            els.name.addEventListener(evt, () => { state.textDirty = false; refreshText(true); });
-            els.overdue.addEventListener(evt, () => { refreshOffer(); state.textDirty = false; refreshText(true); });
-            els.principal.addEventListener(evt, () => { refreshOffer(); state.textDirty = false; refreshText(true); });
+            els.name.addEventListener(evt, () => { state.textDirty = false; state.textDirtySig = ''; refreshText(true); });
+            els.overdue.addEventListener(evt, () => { refreshOffer(); state.textDirty = false; state.textDirtySig = ''; refreshText(true); });
+            els.principal.addEventListener(evt, () => { refreshOffer(); state.textDirty = false; state.textDirtySig = ''; refreshText(true); });
         });
-        els.text.addEventListener('input', () => { state.textDirty = true; });
+        els.text.addEventListener('input', () => {
+            if (!state.textDirty) state.textDirtySig = caseSig(); // 只在首次编辑时记一次案件
+            state.textDirty = true;
+            state.dirtyTipShown = false;
+        });
         els.modes.addEventListener('click', e => {
             const lb = e.target.closest('label[data-mode]');
             if (!lb) return;
@@ -917,13 +946,15 @@
         panel.querySelector('#fcsSetDefault').addEventListener('click', openTplEditor);
         panel.querySelector('#fcsResetDefault').addEventListener('click', () => {
             setCustomTpl('', currentMode());
+            setRemoved([], currentMode());
             state.textDirty = false;
+            state.textDirtySig = '';
             refreshText(true);
             log('♻️ 已恢复「' + (MODE_NAME[currentMode()] || currentMode()) + '」模式的默认短信模板', 'green');
         });
 
         els.read.addEventListener('click', () => doRead(true));
-        els.send.addEventListener('click', startBatch);
+        els.send.addEventListener('click', () => startBatch());
         els.copy.addEventListener('click', async () => {
             try { await navigator.clipboard.writeText(els.text.value); log('📋 文案已复制', 'green'); }
             catch (e) { els.text.select(); document.execCommand('copy'); log('📋 文案已复制（兼容模式）', 'green'); }
@@ -954,7 +985,7 @@
     function doRead(manual) {
         const d = readPage();
         const ok = !!(d.name && d.overdue && d.principal);
-        if (manual) state.textDirty = false;
+        if (manual) { state.textDirty = false; state.textDirtySig = ''; state.dirtyTipShown = false; }
         if (manual) log('🔍 识别：' + (d.name || '未识别') + ' / ' + (d.overdue || '未识别') + ' / ' + (d.principal || '未识别'), ok ? 'green' : 'orange');
         fillPanel(d);
         if (!ok && manual) log('⚠️ 有字段未识别到，可手动填写或展开案件详情后再试', 'orange');
@@ -963,12 +994,15 @@
 
     // 进入案件 / 切换案件后自动识别（固定开启）
     function autoTick() {
-        if (state.busy || BATCH.running) return;
+        if (state.disabled || state.busy || BATCH.running) return;
         const d = readPage();
         if (!d.name || !d.overdue || !d.principal) return;
         const sig = [d.name, d.overdue, d.principal, d.customerId].join('|');
         if (sig === state.lastSig) return;
         state.lastSig = sig;
+        state.textDirty = false;
+        state.textDirtySig = '';
+        state.dirtyTipShown = false;
         fillPanel(d);
         log('🔄 自动识别：' + d.name + ' / 逾期' + d.overdue + ' / 本金' + d.principal + ' → ' + calcOffer(d.principal, d.overdue), 'green');
         log('⏸ 已就绪，点「② 开始发送」后开始发送', 'blue');
@@ -1445,11 +1479,17 @@
             mask.appendChild(box);
             document.body.appendChild(mask);
 
+            let settled = false;
             function done(v) {
+                if (settled) return;
+                settled = true;
+                state.confirmCancel = null;
                 mask.remove();
                 document.removeEventListener('keydown', onKey);
                 resolve(v);
             }
+            state.confirmCancel = () => done(false);
+            if (BATCH.stop) { done(false); return; }
             function onKey(e) { if (e.key === 'Escape') done(false); }
             box.querySelector('.fcsms-yes').addEventListener('click', () => done(true));
             box.querySelector('.fcsms-no').addEventListener('click', () => done(false));
@@ -1597,7 +1637,7 @@
         els.copy.disabled = running;
     }
 
-    async function startBatch() {
+    async function startBatch(keepSent) {
         // 已在运行：这一步就是「停止」
         if (BATCH.wanted) {
             BATCH.wanted = false;
@@ -1606,6 +1646,7 @@
             if (autoContinueTimer) { clearTimeout(autoContinueTimer); autoContinueTimer = null; }
             setRunFlag(false);
             setBatchUI(false);
+            if (state.confirmCancel) { try { state.confirmCancel(); } catch (e) { } state.confirmCancel = null; }
             log('⏹ 已停止', 'orange');
             return;
         }
@@ -1621,12 +1662,15 @@
             }
         }
 
-        // 每次点「开始发送」自动清空上一次的已发送记录，保证本次会重新发送
-        BATCH.sentKeys.clear();
+        // 手动点「开始发送」时清空上一次的已发送记录，保证本次会重新发送；
+        // 刷新/切案后自动恢复的那次不清，避免同一案件已发的号码被重发
+        if (!keepSent) {
+            BATCH.sentKeys.clear();
+            try { localStorage.removeItem(SENT_KEY); } catch (e) { }
+        }
         BATCH.giveUp.clear();
         BATCH.skippedLogged.clear();
         BATCH.fails = {};
-        try { localStorage.removeItem(SENT_KEY); } catch (e) { }
 
         BATCH.wanted = true;
         BATCH.running = false;
@@ -1664,7 +1708,7 @@
         state.busy = false;
         setBatchUI(false);
         setRunFlag(false);
-        log(BATCH.finishedByDone ? '⏹ 批量已停止（本案件处理完毕，请手动点「下一任务」）' : '⏹ 批量结束（已手动停止）', 'blue');
+        if (!BATCH.finishedByDone) log('⏹ 批量结束（已手动停止）', 'blue');
         BATCH.finishedByDone = false;
     }
 
@@ -1698,7 +1742,15 @@
 
             const sig = [d.name, d.overdue, d.principal, d.customerId].join('|');
             if (sig !== BATCH.caseSig) {
+                const prevSig = BATCH.caseSig;
                 BATCH.caseSig = sig;
+                // 只有确实换了案件，才丢弃手改文案；首次进入保持用户刚改的内容
+                if (state.textDirty && state.textDirtySig && state.textDirtySig !== sig) {
+                    log('✍️ 已切换案件，手改文案作废，按模板重新生成', 'orange');
+                    state.textDirty = false;
+                    state.textDirtySig = '';
+                    state.dirtyTipShown = false;
+                }
                 fillPanel(d);
                 log('📄 案件：' + d.name + '｜逾期 ' + d.overdue + '｜本金 ' + d.principal + ' → 报价 ' + calcOffer(d.principal, d.overdue), 'green');
                 await stopSleep(600); // 等联系人表格渲染
@@ -1788,6 +1840,11 @@
                 const fresh = findSelfRows().find(r => r.phone === row.phone) || row;
                 const key = sig + '|' + row.phone;
                 if (BATCH.sentKeys.has(key)) continue;
+                if (isDisabled(fresh.icon)) {
+                    log('⏭ ' + row.phone + ' 短信按钮置灰，本次跳过', 'orange');
+                    BATCH.giveUp.add(key);
+                    continue;
+                }
                 const ok = await sendOne(fresh, sig);
                 if (BATCH.stop) break;
                 if (!ok) {
@@ -1828,6 +1885,8 @@
         if (pnl && pnl.parentNode) pnl.parentNode.removeChild(pnl);
         if (releaseLock) { try { releaseLock(); } catch (err) { } releaseLock = null; }
         leaderStarted = false;
+        state.disabled = true;
+        if (autoTickTimer) { clearInterval(autoTickTimer); autoTickTimer = null; }
         showLockTip('已被另一个标签页接管，本页已停止', onEnableHere);
     });
 
@@ -1847,17 +1906,17 @@
             fillPanel(d);
             refreshOffer();
             refreshText();
-            setTimeout(() => { if (!BATCH.wanted) startBatch(); }, 800);
+            setTimeout(() => { if (!BATCH.wanted) startBatch(true); }, 800);
         }, 1000);
         setTimeout(() => clearInterval(timer), 180000);
     })();
-    setInterval(autoTick, CFG.autoScan);
-    log('v1.6.6 已加载：点「② 开始发送」后按「手动/自动」决定本案件发完是否自动下一任务', 'green');
+    let autoTickTimer = setInterval(autoTick, CFG.autoScan);
+    log('v' + SCRIPT_VER + ' 已加载：点「② 开始发送」后按「手动/自动」决定本案件发完是否自动下一任务', 'green');
 
     window.FC_SMS = {
         read: () => doRead(true),
-        start: startBatch,
-        stop: () => { BATCH.wanted = false; BATCH.stop = true; },
+        start: () => startBatch(),
+        stop: () => { BATCH.wanted = false; BATCH.stop = true; setBatchUI(false); },
         readPage: readPage,
         selfRows: () => findSelfRows().map(r => ({ phone: r.phone, disabled: isDisabled(r.icon), landline: isLandline(r.phone) })),
         allRows: () => scanContacts().map(r => ({ phone: r.phone, relation: r.relation, disabled: isDisabled(r.icon) })),
