@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.8.4
-// @description  修复bug
+// @version      1.8.8
+// @description  更新内容看群
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -427,7 +427,31 @@
         return [d.name, d.overdue, d.principal, d.customerId].join('|');
     }
 
-    // 计算申请金额：p80=本金八折，p=本金原值，f80=提前结清金额八折
+    // 折扣档位：5~9 折，默认 8 折
+    const DISC_KEY_PREFIX = 'fc_sms_disc_';
+    const DISC_MIN = 5, DISC_MAX = 9, DISC_DEFAULT = 8;
+    const DISC_CN = { 5: '五', 6: '六', 7: '七', 8: '八', 9: '九' };
+    const discCache = { p80: DISC_DEFAULT, f80: DISC_DEFAULT };
+    function loadDisc(mode) {
+        try {
+            const v = parseInt(localStorage.getItem(DISC_KEY_PREFIX + mode) || '', 10);
+            if (v >= DISC_MIN && v <= DISC_MAX) discCache[mode] = v;
+        } catch (e) { }
+        return discCache[mode];
+    }
+    function getDisc(mode) {
+        const m = (mode === 'f80') ? 'f80' : 'p80';
+        return discCache[m] || loadDisc(m);
+    }
+    function setDisc(mode, val) {
+        const m = (mode === 'f80') ? 'f80' : 'p80';
+        const v = Math.min(DISC_MAX, Math.max(DISC_MIN, val));
+        discCache[m] = v;
+        try { localStorage.setItem(DISC_KEY_PREFIX + m, String(v)); } catch (e) { }
+        return v;
+    }
+
+    // 计算申请金额：p80=本金按折扣，p=本金原值，f80=提前结清金额按折扣
     function calcOffer(principal, overdue, mode) {
         mode = mode || currentMode();
         const p = parseFloat(principal);
@@ -435,12 +459,13 @@
         if (mode === 'p') {
             return (isFinite(p) && p > 0) ? String(p) : '';
         }
+        const rate = getDisc(mode) / 10;
         if (mode === 'f80') {
             if (!isFinite(o) || o <= 0) return '';
-            return String(Math.ceil(o * CFG.rate / CFG.roundTo) * CFG.roundTo);
+            return String(Math.ceil(o * rate / CFG.roundTo) * CFG.roundTo);
         }
-        if (!isFinite(p) || p <= 0) return '';
-        return String(Math.ceil(p * CFG.rate / CFG.roundTo) * CFG.roundTo);
+        if (!isFinite(p) || !(p > 0)) return '';
+        return String(Math.ceil(p * rate / CFG.roundTo) * CFG.roundTo);
     }
 
     /* ---------- 短信模板（可自定义 / 可恢复默认） ---------- */
@@ -523,6 +548,11 @@
 #fcSmsPanel .fcsms-modes label{flex:1;display:flex;align-items:center;justify-content:center;gap:4px;padding:5px 2px;border:1px solid #333a48;border-radius:6px;color:#9aa7bd;cursor:pointer;user-select:none;font-size:12px}
 #fcSmsPanel .fcsms-modes label.on{background:#22304d;border-color:#3b6ef6;color:#cfe0ff}
 #fcSmsPanel .fcsms-modes input{display:none}
+#fcSmsPanel .fcsms-modes label{padding:5px 4px;gap:3px;position:relative}
+#fcSmsPanel .fcsms-modes .fcsms-dstep{display:flex;flex-direction:column;gap:1px;flex:none}
+#fcSmsPanel .fcsms-modes .fcsms-dstep button{width:16px;height:11px;line-height:9px;font-size:7px;padding:0;border:1px solid #3a4152;border-radius:3px;background:#232936;color:#9aa7bd;cursor:pointer;text-align:center;overflow:hidden}
+#fcSmsPanel .fcsms-modes .fcsms-dstep button:hover:not(:disabled){color:#fff;border-color:#3b6ef6;background:#2f3a55}
+#fcSmsPanel .fcsms-modes .fcsms-dstep button:disabled{opacity:.28;cursor:not-allowed}
 #fcSmsPanel .fcsms-tplbar{display:flex;gap:6px;margin-top:8px}
 #fcSmsPanel .fcsms-tplbar button{flex:1;border:1px solid #333a48;background:#232936;color:#9aa7bd;border-radius:6px;padding:5px 2px;cursor:pointer;font:inherit;font-size:12px}
 #fcSmsPanel .fcsms-tplbar button:hover{color:#cfe0ff;border-color:#3b6ef6}
@@ -573,9 +603,9 @@
     <button id="fcsResetDefault">恢复默认</button>
   </div>
   <div class="fcsms-modes" id="fcsModes">
-    <label data-mode="p80"><input type="radio" name="fcsMode" value="p80">本金八折</label>
+    <label data-mode="p80"><input type="radio" name="fcsMode" value="p80"><span class="fcsms-mtext">本金八折</span><span class="fcsms-dstep"><button type="button" class="fcs-up" data-step="up" title="提高折扣">▲</button><button type="button" class="fcs-down" data-step="down" title="降低折扣">▼</button></span></label>
     <label data-mode="p"><input type="radio" name="fcsMode" value="p">本金</label>
-    <label data-mode="f80"><input type="radio" name="fcsMode" value="f80">全额八折</label>
+    <label data-mode="f80"><input type="radio" name="fcsMode" value="f80"><span class="fcsms-mtext">全额八折</span><span class="fcsms-dstep"><button type="button" class="fcs-up" data-step="up" title="提高折扣">▲</button><button type="button" class="fcs-down" data-step="down" title="降低折扣">▼</button></span></label>
   </div>
   <div class="fcsms-btns">
     <button id="fcsRead">① 识别并生成</button>
@@ -586,6 +616,34 @@
   <div class="fcsms-log" id="fcsLog"></div>
 </div>`;
     document.body.appendChild(panel);
+    // 位置记忆：恢复上次拖到的位置（刷新/切案后不回到默认右下角）
+    const POS_KEY = 'fc_sms_pos';
+    function clampPos(left, top) {
+        const w = panel.offsetWidth || 332;
+        const h = panel.offsetHeight || 60;
+        const maxL = Math.max(0, (window.innerWidth || document.documentElement.clientWidth || 1280) - 60);
+        const maxT = Math.max(0, (window.innerHeight || document.documentElement.clientHeight || 800) - 40);
+        return {
+            left: Math.min(Math.max(0, left), maxL),
+            top: Math.min(Math.max(0, top), maxT)
+        };
+    }
+    function savePos() {
+        const r = panel.getBoundingClientRect();
+        try { localStorage.setItem(POS_KEY, JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) })); } catch (e) { }
+    }
+    function restorePos() {
+        let pos = null;
+        try { pos = JSON.parse(localStorage.getItem(POS_KEY) || 'null'); } catch (e) { }
+        if (!pos || typeof pos.left !== 'number' || typeof pos.top !== 'number') return;
+        const c = clampPos(pos.left, pos.top);
+        panel.style.left = c.left + 'px';
+        panel.style.top = c.top + 'px';
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+    }
+    restorePos();
+    window.addEventListener('resize', () => { if (panel.style.left) restorePos(); });
     (function setVerLabel() {
         const el = panel.querySelector('.fcsms-hd .ver');
         if (el) el.textContent = 'v' + SCRIPT_VER;
@@ -611,11 +669,24 @@
         const checked = els.modes.querySelector('input[name="fcsMode"]:checked');
         return checked ? checked.value : 'p80';
     }
+    function syncDiscUI() {
+        els.modes.querySelectorAll('label[data-mode]').forEach(lb => {
+            const m = lb.getAttribute('data-mode');
+            if (m !== 'p80' && m !== 'f80') return;
+            const d = getDisc(m);
+            const txt = lb.querySelector('.fcsms-mtext');
+            if (txt) txt.textContent = (m === 'p80' ? '本金' : '全额') + (DISC_CN[d] || d) + '折';
+            const up = lb.querySelector('.fcs-up'), down = lb.querySelector('.fcs-down');
+            if (up) up.disabled = (d >= DISC_MAX);
+            if (down) down.disabled = (d <= DISC_MIN);
+        });
+    }
     function syncModeUI() {
         const mode = currentMode();
         els.modes.querySelectorAll('label').forEach(lb => {
             lb.classList.toggle('on', lb.getAttribute('data-mode') === mode);
         });
+        syncDiscUI();
     }
     function setMode(mode) {
         const input = els.modes.querySelector('input[value="' + mode + '"]');
@@ -632,6 +703,8 @@
         let saved = 'p80';
         try { saved = localStorage.getItem(MODE_KEY) || 'p80'; } catch (e) { }
         if (['p80', 'p', 'f80'].indexOf(saved) === -1) saved = 'p80';
+        loadDisc('p80');
+        loadDisc('f80');
         const input = els.modes.querySelector('input[value="' + saved + '"]');
         if (input) input.checked = true;
         syncModeUI();
@@ -766,7 +839,7 @@
         mask.id = 'fcTplMask';
         mask.innerHTML = '' +
             '<div id="fcTplBox">' +
-            '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板 · ' + (MODE_NAME[currentMode()] || currentMode()) + '模式</div>' +
+            '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板 · ' + ((currentMode() === 'p' ? '本金' : (currentMode() === 'p80' ? '本金' : '全额') + (DISC_CN[getDisc(currentMode())] || '') + '折')) + '模式</div>' +
             '<div class="fcsms-tip">四个蓝色字段块可以按住拖动，换到任意位置；拖到下面的虚线框里即从模板中删除；其它文字可直接点击修改、增删。保存后所有案件都按这个模板生成文案。</div>' +
             '<div id="fcTplPool" title="把字段拖到这里可删除；点击框里的字段可放回模板"><span class="fcTplPoolHint">已移除的字段会放在这里（点击可放回模板）</span></div>' +
             '<div id="fcTplEditor" contenteditable="true" spellcheck="false"></div>' +
@@ -897,6 +970,26 @@
         els.modes.addEventListener('click', e => {
             const lb = e.target.closest('label[data-mode]');
             if (!lb) return;
+            const stepBtn = e.target.closest('button[data-step]');
+            if (stepBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (stepBtn.disabled) return;
+                const m = lb.getAttribute('data-mode');
+                const cur = getDisc(m);
+                const next = setDisc(m, cur + (stepBtn.getAttribute('data-step') === 'up' ? 1 : -1));
+                if (next === cur) return;
+                if (currentMode() !== m) setMode(m);
+                else {
+                    syncDiscUI();
+                    refreshOffer();
+                    state.textDirty = false;
+                    state.textDirtySig = '';
+                    state.dirtyTipShown = false;
+                    refreshText(true);
+                }
+                return;
+            }
             setMode(lb.getAttribute('data-mode'));
         });
         // ========== 模板自定义：设为默认 / 恢复默认 ==========
@@ -975,7 +1068,11 @@
             panel.style.right = 'auto';
             panel.style.bottom = 'auto';
         });
-        document.addEventListener('mouseup', () => { drag = null; });
+        document.addEventListener('mouseup', () => {
+            if (!drag) return;
+            drag = null;
+            savePos();
+        });
         panel.querySelector('.fcsms-min').addEventListener('click', () => {
             const bd = panel.querySelector('.fcsms-bd');
             bd.style.display = bd.style.display === 'none' ? 'block' : 'none';
