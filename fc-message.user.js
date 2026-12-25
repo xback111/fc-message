@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         美团FC-短信模板手动发送（仅本人）
 // @namespace    http://tampermonkey.net/
-// @version      1.8.8
-// @description  更新内容看群
+// @version      1.9.0
+// @description  新增:分期模板功能,最长六个月
 // @author       张元庆
 // @match        https://fc-ops.sankuai.com/*
 // @grant        GM_info
@@ -122,7 +122,7 @@
                 return String(GM_info.script.version);
             }
         } catch (e) { }
-        return '1.7.1';
+        return '1.9.0';
     })();
     const UPDATE_URLS = [
         'https://raw.githubusercontent.com/xback111/fc-message/refs/heads/main/fc-message.user.js',
@@ -451,11 +451,37 @@
         return v;
     }
 
-    // 计算申请金额：p80=本金按折扣，p=本金原值，f80=提前结清金额按折扣
+    // 分期期数：1~6 期（最长 6 个月），默认 6 期
+    const INST_KEY = 'fc_sms_inst_months';
+    const INST_MIN = 1, INST_MAX = 6, INST_DEFAULT = 6;
+    let instMonths = INST_DEFAULT;
+    function loadInstMonths() {
+        try {
+            const v = parseInt(localStorage.getItem(INST_KEY) || '', 10);
+            if (v >= INST_MIN && v <= INST_MAX) instMonths = v;
+        } catch (e) { }
+        return instMonths;
+    }
+    function getInstMonths() {
+        return instMonths || loadInstMonths();
+    }
+    function setInstMonths(val) {
+        const v = Math.min(INST_MAX, Math.max(INST_MIN, val));
+        instMonths = v;
+        try { localStorage.setItem(INST_KEY, String(v)); } catch (e) { }
+        return v;
+    }
+
+    // 计算申请金额：p80=本金按折扣，p=本金原值，f80=提前结清金额按折扣，inst=逾期金额按分期期数均摊
     function calcOffer(principal, overdue, mode) {
         mode = mode || currentMode();
         const p = parseFloat(principal);
         const o = parseFloat(overdue);
+        if (mode === 'inst') {
+            const n = getInstMonths();
+            if (!isFinite(o) || o <= 0 || !n) return '';
+            return (Math.ceil(o / n * 100) / 100).toFixed(2);
+        }
         if (mode === 'p') {
             return (isFinite(p) && p > 0) ? String(p) : '';
         }
@@ -471,14 +497,23 @@
     /* ---------- 短信模板（可自定义 / 可恢复默认） ---------- */
     const TPL_KEY = 'fc_sms_tpl';
     const TPL_PREFIX = 'fc_sms_tpl_';
-    const MODE_NAME = { p80: '本金八折', p: '本金', f80: '全额八折' };
-    const TOKEN_RE = /\{(姓名|逾期金额|剩余本金|申请金额)\}/g;
+    const MODE_NAME = { p80: '本金八折', p: '本金', f80: '全额八折', inst: '分期' };
+    const TOKENS = ['姓名', '逾期金额', '剩余本金', '申请金额', '分期金额', '分期期数'];
+    const TOKEN_RE = /\{(姓名|逾期金额|剩余本金|申请金额|分期金额|分期期数)\}/g;
     const DEFAULT_TPL = '{姓名}你好，美团借钱全额{逾期金额}，本金{剩余本金}，现可申请至{申请金额}结清，有意愿回复本机号码来电沟通';
     const DEFAULT_TPL_F80 = '{姓名}你好，美团借钱全额{逾期金额}，现可申请至{申请金额}结清，有意愿回复本机号码来电沟通';
+    const DEFAULT_TPL_INST = '{姓名}你好,美团借钱全额{逾期金额},现可申请分期{分期期数}个月每期还款{分期金额},缓解资金压力,避免后续开展相应流程;';
+
+    function defaultTplOf(mode) {
+        mode = mode || currentMode();
+        if (mode === 'f80') return DEFAULT_TPL_F80;
+        if (mode === 'inst') return DEFAULT_TPL_INST;
+        return DEFAULT_TPL;
+    }
 
     function tplKeyOf(mode) { return TPL_PREFIX + (mode || currentMode()); }
 
-    // 旧版本只有一个全局模板：首次加载迁移到三个模式各一份，之后各模式独立
+    // 旧版本只有一个全局模板：首次加载迁移到各模式各一份，之后各模式独立
     (function migrateTpl() {
         let old = '';
         try { old = localStorage.getItem(TPL_KEY) || ''; } catch (e) { return; }
@@ -492,12 +527,12 @@
     function getRemoved(mode) {
         try {
             const v = JSON.parse(localStorage.getItem(removedKeyOf(mode)) || '[]');
-            return Array.isArray(v) ? v.filter(k => ['姓名', '逾期金额', '剩余本金', '申请金额'].indexOf(k) !== -1) : [];
+            return Array.isArray(v) ? v.filter(k => TOKENS.indexOf(k) !== -1) : [];
         } catch (e) { return []; }
     }
     function setRemoved(arr, mode) {
         try {
-            const list = (arr || []).filter(k => ['姓名', '逾期金额', '剩余本金', '申请金额'].indexOf(k) !== -1);
+            const list = (arr || []).filter(k => TOKENS.indexOf(k) !== -1);
             if (list.length) localStorage.setItem(removedKeyOf(mode), JSON.stringify(list));
             else localStorage.removeItem(removedKeyOf(mode));
         } catch (e) { }
@@ -516,14 +551,40 @@
 
     function buildSms(d) {
         const custom = getCustomTpl(currentMode());
-        const tpl = custom || (currentMode() === 'f80' ? DEFAULT_TPL_F80 : DEFAULT_TPL);
+        const tpl = custom || defaultTplOf();
+        const months = getInstMonths();
         const map = {
             '姓名': d.name || '',
             '逾期金额': d.overdue || '',
             '剩余本金': d.principal || '',
-            '申请金额': d.offer || ''
+            '申请金额': d.offer || '',
+            '分期金额': d.offer || '',
+            '分期期数': String(d.months || months)
         };
         return tpl.replace(TOKEN_RE, (m, key) => (map[key] === undefined ? '' : map[key]));
+    }
+
+    // 金额行的名称：普通模式叫「申请金额」，分期模式叫「分期金额」
+    function offerLabelText() {
+        return currentMode() === 'inst' ? '分期金额' : '申请金额';
+    }
+
+    // 模式显示名（带当前折扣 / 期数）
+    function modeTitle(mode) {
+        mode = mode || currentMode();
+        if (mode === 'p') return '本金';
+        if (mode === 'inst') return '分期' + getInstMonths() + '期';
+        return (mode === 'p80' ? '本金' : '全额') + (DISC_CN[getDisc(mode)] || '') + '折';
+    }
+
+    // 案件字段是否齐全：分期模式只需要「姓名 + 逾期金额」，其它模式还要「剩余本金」
+    function caseComplete(d) {
+        if (!d || !d.name || !d.overdue) return false;
+        if (currentMode() === 'inst') return true;
+        return !!d.principal;
+    }
+    function panelComplete(d) {
+        return caseComplete(d) && !!d.offer;
     }
 
     /* =========================================================
@@ -531,7 +592,7 @@
      * ========================================================= */
     const style = document.createElement('style');
     style.textContent = `
-#fcSmsPanel{position:fixed;right:16px;bottom:16px;width:332px;z-index:2147483000;background:#1f2430;border:1px solid #333a48;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.35);color:#d7dde8;font:12px/1.6 -apple-system,"Microsoft YaHei",Arial,sans-serif;overflow:hidden}
+#fcSmsPanel{position:fixed;right:16px;bottom:16px;width:352px;z-index:2147483000;background:#1f2430;border:1px solid #333a48;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.35);color:#d7dde8;font:12px/1.6 -apple-system,"Microsoft YaHei",Arial,sans-serif;overflow:hidden}
 #fcSmsPanel .fcsms-hd{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:#272e3c;cursor:move;font-size:13px;font-weight:600;color:#fff}
 #fcSmsPanel .fcsms-hd .ver{font-weight:400;color:#7e8aa0;font-size:11px;margin-left:6px}
 #fcSmsPanel .fcsms-hd button{background:none;border:0;color:#9aa7bd;cursor:pointer;font-size:14px;line-height:1;padding:0 4px}
@@ -549,6 +610,7 @@
 #fcSmsPanel .fcsms-modes label.on{background:#22304d;border-color:#3b6ef6;color:#cfe0ff}
 #fcSmsPanel .fcsms-modes input{display:none}
 #fcSmsPanel .fcsms-modes label{padding:5px 4px;gap:3px;position:relative}
+#fcSmsPanel .fcsms-modes label.fcsms-half{flex:.5;padding:5px 2px}
 #fcSmsPanel .fcsms-modes .fcsms-dstep{display:flex;flex-direction:column;gap:1px;flex:none}
 #fcSmsPanel .fcsms-modes .fcsms-dstep button{width:16px;height:11px;line-height:9px;font-size:7px;padding:0;border:1px solid #3a4152;border-radius:3px;background:#232936;color:#9aa7bd;cursor:pointer;text-align:center;overflow:hidden}
 #fcSmsPanel .fcsms-modes .fcsms-dstep button:hover:not(:disabled){color:#fff;border-color:#3b6ef6;background:#2f3a55}
@@ -596,7 +658,7 @@
   <div class="fcsms-row"><label>姓名</label><input id="fcsName" placeholder="杜浩"></div>
   <div class="fcsms-row"><label>逾期金额</label><input id="fcsOverdue" placeholder="12115.57"></div>
   <div class="fcsms-row"><label>剩余本金</label><input id="fcsPrincipal" placeholder="10828.54"></div>
-  <div class="fcsms-row"><label>申请金额</label><input id="fcsOffer" placeholder="8700" readonly></div>
+  <div class="fcsms-row"><label id="fcsOfferLabel">申请金额</label><input id="fcsOffer" placeholder="8700" readonly></div>
   <textarea id="fcsText" spellcheck="false"></textarea>
   <div class="fcsms-tplbar">
     <button id="fcsSetDefault">编辑默认</button>
@@ -604,8 +666,9 @@
   </div>
   <div class="fcsms-modes" id="fcsModes">
     <label data-mode="p80"><input type="radio" name="fcsMode" value="p80"><span class="fcsms-mtext">本金八折</span><span class="fcsms-dstep"><button type="button" class="fcs-up" data-step="up" title="提高折扣">▲</button><button type="button" class="fcs-down" data-step="down" title="降低折扣">▼</button></span></label>
-    <label data-mode="p"><input type="radio" name="fcsMode" value="p">本金</label>
+    <label data-mode="p" class="fcsms-half"><input type="radio" name="fcsMode" value="p">本金</label>
     <label data-mode="f80"><input type="radio" name="fcsMode" value="f80"><span class="fcsms-mtext">全额八折</span><span class="fcsms-dstep"><button type="button" class="fcs-up" data-step="up" title="提高折扣">▲</button><button type="button" class="fcs-down" data-step="down" title="降低折扣">▼</button></span></label>
+    <label data-mode="inst"><input type="radio" name="fcsMode" value="inst"><span class="fcsms-mtext">分期6期</span><span class="fcsms-dstep"><button type="button" class="fcs-up" data-step="up" title="增加分期期数（最长6期）">▲</button><button type="button" class="fcs-down" data-step="down" title="减少分期期数">▼</button></span></label>
   </div>
   <div class="fcsms-btns">
     <button id="fcsRead">① 识别并生成</button>
@@ -619,7 +682,7 @@
     // 位置记忆：恢复上次拖到的位置（刷新/切案后不回到默认右下角）
     const POS_KEY = 'fc_sms_pos';
     function clampPos(left, top) {
-        const w = panel.offsetWidth || 332;
+        const w = panel.offsetWidth || 352;
         const h = panel.offsetHeight || 60;
         const maxL = Math.max(0, (window.innerWidth || document.documentElement.clientWidth || 1280) - 60);
         const maxT = Math.max(0, (window.innerHeight || document.documentElement.clientHeight || 800) - 40);
@@ -654,6 +717,7 @@
         overdue: panel.querySelector('#fcsOverdue'),
         principal: panel.querySelector('#fcsPrincipal'),
         offer: panel.querySelector('#fcsOffer'),
+        offerLabel: panel.querySelector('#fcsOfferLabel'),
         text: panel.querySelector('#fcsText'),
         read: panel.querySelector('#fcsRead'),
         send: panel.querySelector('#fcsSend'),
@@ -663,7 +727,7 @@
         log: panel.querySelector('#fcsLog')
     };
 
-    // 模式（本金八折 / 本金 / 全额八折）
+    // 模式（本金八折 / 本金 / 全额八折 / 分期）
     const MODE_KEY = 'fc_sms_mode';
     function currentMode() {
         const checked = els.modes.querySelector('input[name="fcsMode"]:checked');
@@ -672,14 +736,25 @@
     function syncDiscUI() {
         els.modes.querySelectorAll('label[data-mode]').forEach(lb => {
             const m = lb.getAttribute('data-mode');
+            const up = lb.querySelector('.fcs-up'), down = lb.querySelector('.fcs-down');
+            if (m === 'inst') {
+                const n = getInstMonths();
+                const txt = lb.querySelector('.fcsms-mtext');
+                if (txt) txt.textContent = '分期' + n + '期';
+                if (up) up.disabled = (n >= INST_MAX);
+                if (down) down.disabled = (n <= INST_MIN);
+                return;
+            }
             if (m !== 'p80' && m !== 'f80') return;
             const d = getDisc(m);
             const txt = lb.querySelector('.fcsms-mtext');
             if (txt) txt.textContent = (m === 'p80' ? '本金' : '全额') + (DISC_CN[d] || d) + '折';
-            const up = lb.querySelector('.fcs-up'), down = lb.querySelector('.fcs-down');
             if (up) up.disabled = (d >= DISC_MAX);
             if (down) down.disabled = (d <= DISC_MIN);
         });
+        // 金额行名称：分期模式改为「分期金额」
+        if (els.offerLabel) els.offerLabel.textContent = offerLabelText();
+        if (els.offer) els.offer.placeholder = (currentMode() === 'inst') ? '逾期金额÷期数' : '8700';
     }
     function syncModeUI() {
         const mode = currentMode();
@@ -702,9 +777,10 @@
     (function initMode() {
         let saved = 'p80';
         try { saved = localStorage.getItem(MODE_KEY) || 'p80'; } catch (e) { }
-        if (['p80', 'p', 'f80'].indexOf(saved) === -1) saved = 'p80';
+        if (['p80', 'p', 'f80', 'inst'].indexOf(saved) === -1) saved = 'p80';
         loadDisc('p80');
         loadDisc('f80');
+        loadInstMonths();
         const input = els.modes.querySelector('input[value="' + saved + '"]');
         if (input) input.checked = true;
         syncModeUI();
@@ -735,7 +811,8 @@
             name: els.name.value.trim(),
             overdue: els.overdue.value.trim(),
             principal: els.principal.value.trim(),
-            offer: els.offer.value.trim()
+            offer: els.offer.value.trim(),
+            months: getInstMonths()
         };
     }
 
@@ -746,13 +823,14 @@
     function refreshText(force) {
         if (!force && state.textDirty) return; // 用户手动改过文案，不再覆盖
         const d = readFromPanel();
-        if (d.name && d.overdue && d.principal && d.offer) els.text.value = buildSms(d);
+        if (panelComplete(d)) els.text.value = buildSms(d);
     }
 
     function fillPanel(d) {
         if (d.name) els.name.value = d.name;
         if (d.overdue) els.overdue.value = d.overdue;
         if (d.principal) els.principal.value = d.principal;
+        else if (currentMode() === 'inst') els.principal.value = '';
         refreshOffer();
         refreshText();
     }
@@ -839,8 +917,8 @@
         mask.id = 'fcTplMask';
         mask.innerHTML = '' +
             '<div id="fcTplBox">' +
-            '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板 · ' + ((currentMode() === 'p' ? '本金' : (currentMode() === 'p80' ? '本金' : '全额') + (DISC_CN[getDisc(currentMode())] || '') + '折')) + '模式</div>' +
-            '<div class="fcsms-tip">四个蓝色字段块可以按住拖动，换到任意位置；拖到下面的虚线框里即从模板中删除；其它文字可直接点击修改、增删。保存后所有案件都按这个模板生成文案。</div>' +
+            '<div style="font-size:15px;font-weight:600;margin-bottom:8px;color:#fff;">编辑默认短信模板 · ' + modeTitle(currentMode()) + '模式</div>' +
+            '<div class="fcsms-tip">模板里的蓝色字段块可以按住拖动，换到任意位置；拖到下面的虚线框里即从模板中删除；其它文字可直接点击修改、增删。保存后所有案件都按这个模板生成文案。</div>' +
             '<div id="fcTplPool" title="把字段拖到这里可删除；点击框里的字段可放回模板"><span class="fcTplPoolHint">已移除的字段会放在这里（点击可放回模板）</span></div>' +
             '<div id="fcTplEditor" contenteditable="true" spellcheck="false"></div>' +
             '<div class="fcsms-tplbtns">' +
@@ -851,7 +929,7 @@
 
         const editor = mask.querySelector('#fcTplEditor');
         const pool = mask.querySelector('#fcTplPool');
-        const initTpl = getCustomTpl(currentMode()) || (currentMode() === 'f80' ? DEFAULT_TPL_F80 : DEFAULT_TPL);
+        const initTpl = getCustomTpl(currentMode()) || defaultTplOf();
         tplToEditor(editor, initTpl);
 
         // 移除池：显示已从模板删除的字段，点击放回模板
@@ -976,9 +1054,16 @@
                 e.stopPropagation();
                 if (stepBtn.disabled) return;
                 const m = lb.getAttribute('data-mode');
-                const cur = getDisc(m);
-                const next = setDisc(m, cur + (stepBtn.getAttribute('data-step') === 'up' ? 1 : -1));
-                if (next === cur) return;
+                const dir = (stepBtn.getAttribute('data-step') === 'up' ? 1 : -1);
+                let changed = false;
+                if (m === 'inst') {
+                    const curM = getInstMonths();
+                    changed = setInstMonths(curM + dir) !== curM;
+                } else {
+                    const cur = getDisc(m);
+                    changed = setDisc(m, cur + dir) !== cur;
+                }
+                if (!changed) return;
                 if (currentMode() !== m) setMode(m);
                 else {
                     syncDiscUI();
@@ -1081,7 +1166,7 @@
 
     function doRead(manual) {
         const d = readPage();
-        const ok = !!(d.name && d.overdue && d.principal);
+        const ok = caseComplete(d);
         if (manual) { state.textDirty = false; state.textDirtySig = ''; state.dirtyTipShown = false; }
         if (manual) log('🔍 识别：' + (d.name || '未识别') + ' / ' + (d.overdue || '未识别') + ' / ' + (d.principal || '未识别'), ok ? 'green' : 'orange');
         fillPanel(d);
@@ -1093,7 +1178,7 @@
     function autoTick() {
         if (state.disabled || state.busy || BATCH.running) return;
         const d = readPage();
-        if (!d.name || !d.overdue || !d.principal) return;
+        if (!caseComplete(d)) return;
         const sig = [d.name, d.overdue, d.principal, d.customerId].join('|');
         if (sig === state.lastSig) return;
         state.lastSig = sig;
@@ -1101,7 +1186,7 @@
         state.textDirtySig = '';
         state.dirtyTipShown = false;
         fillPanel(d);
-        log('🔄 自动识别：' + d.name + ' / 逾期' + d.overdue + ' / 本金' + d.principal + ' → ' + calcOffer(d.principal, d.overdue), 'green');
+        log('🔄 自动识别：' + d.name + ' / 逾期' + d.overdue + ' / 本金' + d.principal + ' → ' + offerLabelText() + ' ' + calcOffer(d.principal, d.overdue), 'green');
         log('⏸ 已就绪，点「② 开始发送」后开始发送', 'blue');
     }
 
@@ -1600,7 +1685,7 @@
      * ========================================================= */
     async function sendOne(target, sig) {
         const d = readFromPanel();
-        if (!d.name || !d.overdue || !d.principal || !d.offer) {
+        if (!panelComplete(d)) {
             log('❌ 面板信息不完整，停止', 'red');
             return false;
         }
@@ -1750,11 +1835,11 @@
         if (state.busy) return;
 
         const d = readFromPanel();
-        if (!d.name || !d.overdue || !d.principal || !d.offer) {
+        if (!panelComplete(d)) {
             doRead(true);
             const d2 = readFromPanel();
-            if (!d2.name || !d2.overdue || !d2.principal || !d2.offer) {
-                log('❌ 案件信息不完整，无法开始批量（请手动补全四个输入框）', 'red');
+            if (!panelComplete(d2)) {
+                log('❌ 案件信息不完整，无法开始批量（请手动补全输入框）', 'red');
                 return;
             }
         }
@@ -1825,7 +1910,7 @@
 
         while (!BATCH.stop) {
             const d = readPage();
-            if (!d.name || !d.overdue || !d.principal) {
+            if (!caseComplete(d)) {
                 if (!idleStart) idleStart = Date.now();
                 if (Date.now() - idleStart > CFG.maxIdleWait) {
                     log('⚠️ 长时间读不到案件信息，继续等待（只有点「■ 停止」才会停）', 'orange');
@@ -1849,7 +1934,7 @@
                     state.dirtyTipShown = false;
                 }
                 fillPanel(d);
-                log('📄 案件：' + d.name + '｜逾期 ' + d.overdue + '｜本金 ' + d.principal + ' → 报价 ' + calcOffer(d.principal, d.overdue), 'green');
+                log('📄 案件：' + d.name + '｜逾期 ' + d.overdue + '｜本金 ' + d.principal + ' → ' + offerLabelText() + ' ' + calcOffer(d.principal, d.overdue), 'green');
                 await stopSleep(600); // 等联系人表格渲染
             }
 
@@ -1998,7 +2083,7 @@
         const timer = setInterval(() => {
             if (BATCH.wanted) { clearInterval(timer); return; }
             const d = readPage();
-            if (!d.name || !d.overdue || !d.principal) return;
+            if (!caseComplete(d)) return;
             clearInterval(timer);
             fillPanel(d);
             refreshOffer();
